@@ -74,7 +74,20 @@ namespace RingMeasure {
             prefix = std::string(processTypeToString(process_type)) + "_";
         }
 
-        pcl::PointCloud<pcl::PointXYZ>::Ptr ec_denoised = ecExtract(downsampled, 100, path_den, prefix);
+        pcl::PointCloud<pcl::PointXYZ>::Ptr ec_denoised;
+        {
+            std::unique_ptr<ECSegStrategy> strategy;
+            if(ScanLocation::Under == loc)  
+            {
+                strategy = std::make_unique<UnderECSegStrategy>();
+            }
+            else
+            {
+                strategy = std::make_unique<IOECSegStrategy>();
+            }
+            ec_denoised = ecExtract(downsampled, path_den, prefix, strategy.get());
+        }
+        
         // write the point cloud to disk
         fs::path file_name = prefix + "original_recon_" + str(ss) + ".ply";
         SPDLOG_LOGGER_DEBUG(logger, "Reconstructed point cloud from {} scan: {} points",
@@ -88,22 +101,30 @@ namespace RingMeasure {
             path_den / (prefix + "Recon_Denoised.ply"), ec_denoised->size());
 
         // Further downsample the point cloud to estimate the normals
-        pcl::VoxelGrid<pcl::PointXYZ> vox;
-        vox.setInputCloud(ec_denoised);
-        if(loc == RingMeasure::ScanLocation::Under)
-        {   
-            auto resample = system.sensor.cam_res * misc.resample_ratio * misc.under_resampling_ratio_for_ne;
-            vox.setLeafSize(resample, resample, resample); // Set the voxel size (adjust as needed)
-        } else 
-        {   
-            auto resample = system.sensor.cam_res * misc.resample_ratio * misc.io_resampling_ratio_for_ne;
+        {
+            auto resample = system.sensor.cam_res * misc.resample_ratio;
+            pcl::VoxelGrid<pcl::PointXYZ> vox;
+            vox.setInputCloud(ec_denoised);
+            auto ratio = (loc == ScanLocation::Under) ? misc.under_resampling_ratio_for_ne
+                         : misc.io_resampling_ratio_for_ne;
+            resample *= ratio;
             vox.setLeafSize(resample, resample, resample);
+            vox.filter(*ec_denoised); // using the same buffer to store the downsampled cloud
         }
-        vox.filter(*ec_denoised); // using the same buffer to store the downsampled cloud
+        
+        {
+            std::unique_ptr<NormalSegStrategy> strategy;
+            if(ScanLocation::Under == loc)
+            {
+                strategy = std::make_unique<UnderNormalSegStrategy>();
+            }
+            else
+            {
+                strategy = std::make_unique<IONormalSegStrategy>();
+            }
+            rec_normals[loc] = normalSegmentation(ec_denoised, path_seg, prefix, strategy.get());
+        }
 
-        auto & lateral = laterals[loc];
-        auto & base = bases[loc];
-        rec_normals[loc] = normalSegmentation(ec_denoised, path_seg, prefix, lateral, base);
 
         if(getParam().misc.memory_save)
         {

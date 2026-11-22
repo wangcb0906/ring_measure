@@ -2,7 +2,7 @@
 #include <pcl/io/ply_io.h>
 #include <pcl/common/centroid.h>
 #include <pcl/search/kdtree.h>
-#include <pcl/filters/extract_indices.h>
+
 #include <pcl/segmentation/extract_clusters.h>
 #include <pcl/features/normal_3d.h>
 #include <pcl/segmentation/region_growing.h>
@@ -16,6 +16,7 @@
 // k means algorithm
 #include <opencv2/core.hpp>
 
+#include "denoise.hpp"
 #include "visualization.hpp"
 
 namespace {
@@ -135,7 +136,6 @@ namespace {
     // The normal in PCL is stored as float.
     float getNormalThld(const pcl::PointCloud<pcl::PointNormal>::Ptr& cloud,
                         const std::filesystem::path ply_path,
-                        const RingMeasure::RegionGrowing& params,
                         const std::shared_ptr<spdlog::logger> &logger)
     {
 
@@ -149,14 +149,17 @@ namespace {
         kmeans.kMeans();
         auto centroids_ = kmeans.get_centroids();
         std::vector<float> centroids(centroids_.size());
-        std::transform(centroids_.begin(), centroids_.end(), centroids.begin(), [](const std::vector<float>& row) {
-            return row[0];
-        });
+        std::transform(centroids_.begin(), centroids_.end(), centroids.begin(), 
+                      [](const std::vector<float>& row)
+                      {
+                           return row[0];
+                      }
+        );
 
         SPDLOG_LOGGER_DEBUG(logger, "K-means centroids for normal_y: {}", fmt::join(centroids, ", "));
         
         std::vector<size_t> cluster_sizes(centroids.size(), 0);
-        pcl::PointCloud<pcl::PointXYZRGB>::Ptr colored_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+        auto colored_cloud = pcl::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
         SPDLOG_EXEC(logger, spdl::trace, colored_cloud->resize(cloud->size()););
         for (size_t i = 0; i < cloud->size(); ++i) {
             const auto& pt = cloud->points[i];
@@ -220,12 +223,13 @@ namespace {
 }
 
 namespace RingMeasure {
-    namespace rm = ::RingMeasure;
-    pcl::PointCloud<pcl::PointXYZ>::Ptr RingCalibration::ecExtract(
-        const pcl::PointCloud<pcl::PointXYZ>::Ptr& input,
-        int min_cluster_size,
-        fs::path path,
-        const std::string prefix)
+
+    std::vector<pcl::PointIndices>
+    ECSegStrategy::segment(
+        std::shared_ptr<spdlog::logger> logger,
+        const Euclidean &param,
+        float cam_res,
+        const pcl::PointCloud<pcl::PointXYZ>::Ptr &input)
     {
         // 1. Create a KdTree for fast spatial search
         auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZ>>();
@@ -236,24 +240,28 @@ namespace RingMeasure {
       
         // 3. Configure EuclideanClusterExtractor
         pcl::EuclideanClusterExtraction<pcl::PointXYZ> ec;
-        ec.setClusterTolerance(system.sensor.cam_res + 1.5f);
-        ec.setMinClusterSize(min_cluster_size);
+        ec.setClusterTolerance(cam_res + param.ec_tol_offset);
+        ec.setMinClusterSize(param.min_cluster_size);
         ec.setMaxClusterSize(input->size());
         ec.setSearchMethod(tree);
         ec.setInputCloud(input);
       
         // 4. Extract clusters
         {
-            auto start_time = std::chrono::high_resolution_clock::now();
+            #if SPDLOG_LEVEL_DEBUG >= ACTIVE_LOG_LEVEL
+                auto start_time = std::chrono::high_resolution_clock::now();
+            #endif
+
             ec.extract(ec_out_indices);
-            auto end_time = std::chrono::high_resolution_clock::now();
-            SPDLOG_LOGGER_INFO(logger, "Euclidean Cluster Extraction completed in {} ms", 
+
+            #if SPDLOG_LEVEL_DEBUG >= ACTIVE_LOG_LEVEL
+                auto end_time = std::chrono::high_resolution_clock::now();
+            #endif
+
+            SPDLOG_LOGGER_DEBUG(logger, "Euclidean Cluster Extraction completed in {} ms", 
                 std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
         }
         
-        #if SPDLOG_LEVEL_DEBUG >= ACTIVE_LOG_LEVEL
-            auto colored_ec_out = rm::colorizeClusters(input, ec_out_indices);
-        #endif
         std::sort(ec_out_indices.begin(), ec_out_indices.end(),
             // Sort in descending order of cluster size
             [](const pcl::PointIndices& a, const pcl::PointIndices& b)
@@ -261,366 +269,399 @@ namespace RingMeasure {
                 return a.indices.size() > b.indices.size(); 
             }
         );
-      
-        SPDLOG_LOGGER_DEBUG(logger, "Writing the {} clusters of out denoised to: {}",
-                                    ec_out_indices.size(), path);
-        SPDLOG_EXEC(logger, spdl::debug, 
-            rm::writeSegmentation<pcl::PointXYZ>(input, ec_out_indices, path, prefix + "ECSeg_", 100, logger));
-        SPDLOG_LOGGER_DEBUG(logger, "Saving denoised reconstruction to {}", path / (prefix + "EC_out.ply"));
-        SPDLOG_EXEC(logger, spdl::debug, savePLY(path / (prefix + "EC_out.ply"), *colored_ec_out));
-      
-        /*********************************************************************************************** */
-        // The GPU Euclidean Cluster Extraction is slower than the CPU version.
-        // Instead of using the CPU version, we downsample the point cloud.
-        // pcl::gpu::Octree::PointCloud cloud_device;
-        // cloud_device.upload(out->points);
-        
-        // pcl::gpu::Octree::Ptr octree_device (new pcl::gpu::Octree);
-        // octree_device->setCloud(cloud_device);
-        // octree_device->build();
-      
-        // std::vector<pcl::PointIndices> ec_out_indices_gpu;
-        // pcl::gpu::EuclideanClusterExtraction<pcl::PointXYZ> gec;
-        // gec.setClusterTolerance (cluster_tolerance);
-        // gec.setMinClusterSize (100);
-        // gec.setMaxClusterSize (out->size());
-        // gec.setSearchMethod (octree_device);
-        // gec.setHostCloud (out);
-        // {
-        // auto start_time = std::chrono::high_resolution_clock::now();
-        // gec.extract (ec_out_indices_gpu);
-        // auto end_time = std::chrono::high_resolution_clock::now();
-        // SPDLOG_LOGGER_INFO(logger, "GPU Euclidean Cluster Extraction completed in {} ms", 
-        //              std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
-        // }
-      
-        // pcl::PointCloud<pcl::PointXYZRGB>::Ptr colored_ec_out_gpu = colorizeClusters(out, ec_out_indices_gpu);
-        // // write the point cloud to disk 
-        // pcl::io::savePLYFileASCII(result / "EC_out_gpu.ply", *colored_ec_out_gpu);
-        /************************************************************************************************** */
+        return ec_out_indices;
+    }
 
-        // For under, we first apply the clustering algorithm to the point cloud, and then select the four clusters
-        // with the largest y coordinate based on the observation.
-        pcl::PointCloud<pcl::PointXYZ>::Ptr out = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
-        if (loc == rm::ScanLocation::Under)
-        {
-            int num_of_segs = ec_out_indices.size();
-            cv::Mat feature(num_of_segs, 1, CV_32F); // the feature vector is the size of the clusters
-            int k = 2; // number of clusters in k-means
-            for (int i = 0; i < num_of_segs; ++i)
-            {
-                feature.at<float>(i, 0) = ec_out_indices[i].indices.size();
-            }
-            cv::Mat labels, centers;
-            cv::TermCriteria criteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 1000, 1.0);
-            cv::kmeans(feature, k, labels, criteria, 3, cv::KMEANS_PP_CENTERS, centers);
-
-            cv::Point max_loc;
-            cv::minMaxLoc(centers, nullptr, nullptr, nullptr, &max_loc);
-            int target = max_loc.y; // the cluster with the largest size
-            std::vector<pcl::PointIndices> target_clusters;
-            for (int i = 0; i < num_of_segs; ++i){
-                
-                if (labels.at<int>(i, 0) == target)
-                {
-                    target_clusters.push_back(ec_out_indices[i]);
-                }
-            }
-            // sort the first clusters based on the y coordinate of the centroid
-            std::sort(target_clusters.begin(), target_clusters.end(),
-                      [&input](const pcl::PointIndices& a, const pcl::PointIndices& b) {
-                          Eigen::Vector4f centroid_a, centroid_b;
-                          pcl::compute3DCentroid(*input, a.indices, centroid_a);
-                          pcl::compute3DCentroid(*input, b.indices, centroid_b);
-                          // Sort in descending order of y coordinate
-                          return centroid_a.y() > centroid_b.y(); 
-            });
-            // take the first four clusters according to the oberservation
-            // The parameter four is an observation based on the point cloud data.
-            int size = std::min(static_cast<size_t>(4), target_clusters.size());
-            for(int i=0; i<size; ++i){
-                *out += pcl::PointCloud<pcl::PointXYZ>(*input, target_clusters[i].indices);
-            }
-        } else 
-        /* For out and in, select the PC with highest y coordinate within the first k largest PCs*/
-        {
-            int k=std::min(static_cast<size_t>(5), ec_out_indices.size());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr IOECSegStrategy::extract(
+        std::shared_ptr<spdlog::logger> logger,
+        const Euclidean &param,
+        const pcl::PointCloud<pcl::PointXYZ>::Ptr &input,
+        const std::vector<pcl::PointIndices> &indices)
+    {
+        int k=std::min(static_cast<size_t>(param.io_num_candidates), indices.size());
       
-            Eigen::Vector4f centroid;
-            pcl::compute3DCentroid(*input, ec_out_indices[0].indices, centroid);
-            int out_denoise_selcted = 0;
-            float max_centroid_y = centroid.y(); 
-            // Extract the selected denoised cluster and save it to disk.
-            // This cluster would also be further processed for the region growing segmentation.
-            for (int i=1; i<k; ++i)
+        Eigen::Vector4f centroid;
+        pcl::compute3DCentroid(*input, indices[0].indices, centroid);
+        int out_denoise_selcted = 0;
+        float max_centroid_y = centroid.y(); 
+        // Extract the selected denoised cluster and save it to disk.
+        // This cluster would also be further processed for the region growing segmentation.
+        for (int i=1; i<k; ++i)
+        {
+            pcl::compute3DCentroid(*input, indices[i].indices, centroid);
+            if (!(centroid.y() < max_centroid_y))
             {
-                pcl::compute3DCentroid(*input, ec_out_indices[i].indices, centroid);
-                if (!(centroid.y() < max_centroid_y))
-                {
-                    out_denoise_selcted = i;
-                    max_centroid_y = centroid.y();
-                }
+                out_denoise_selcted = i;
+                max_centroid_y = centroid.y();
             }
-            pcl::ExtractIndices<pcl::PointXYZ> extract;
-            extract.setInputCloud(input);
-            extract.setIndices(pcl::make_shared<pcl::PointIndices>
-                (std::move(ec_out_indices[out_denoise_selcted])));
-            extract.setNegative(false); // Keep only the specified indices
-            extract.filter(*out);
         }
+
+        pcl::ExtractIndices<pcl::PointXYZ> extract;
+        extract.setInputCloud(input);
+        extract.setIndices(pcl::make_shared<pcl::PointIndices>(indices[out_denoise_selcted]));
+        extract.setNegative(false); // Keep only the specified indices
+        auto out = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
+        extract.filter(*out);
         return out;
     }
 
-    pcl::PointCloud<pcl::PointNormal>::Ptr RingCalibration::normalSegmentation(
+    pcl::PointCloud<pcl::PointXYZ>::Ptr UnderECSegStrategy::extract(
+        std::shared_ptr<spdlog::logger> logger,
+        const Euclidean &param,
+        const pcl::PointCloud<pcl::PointXYZ>::Ptr &input,
+        const std::vector<pcl::PointIndices> &indices)
+    {
+        // For under, we first apply the clustering algorithm to the point cloud, 
+        // and then select the four clusters with the largest y coordinate based on observation.
+        int num_of_segs = indices.size();
+        // the feature vector is the size of the clusters
+        cv::Mat feature(num_of_segs, 1, CV_32F);
+        int k = 2; // number of clusters in k-means
+        for (int i = 0; i < num_of_segs; ++i)
+        {
+            feature.at<float>(i, 0) = indices[i].indices.size();
+        }
+        cv::Mat labels, centers;
+        cv::TermCriteria criteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 1000, 1.0);
+        cv::kmeans(feature, k, labels, criteria, 3, cv::KMEANS_PP_CENTERS, centers);
+
+        cv::Point max_loc;
+        cv::minMaxLoc(centers, nullptr, nullptr, nullptr, &max_loc);
+        int target = max_loc.y; // the cluster with the largest size
+        std::vector<pcl::PointIndices> target_clusters;
+        for (int i = 0; i < num_of_segs; ++i){
+            
+            if (labels.at<int>(i, 0) == target)
+            {
+                target_clusters.push_back(indices[i]);
+            }
+        }
+        // sort the first clusters based on the y coordinate of the centroid
+        std::sort(target_clusters.begin(), target_clusters.end(),
+                  [&input](const pcl::PointIndices& a, const pcl::PointIndices& b) {
+                      Eigen::Vector4f centroid_a, centroid_b;
+                      pcl::compute3DCentroid(*input, a.indices, centroid_a);
+                      pcl::compute3DCentroid(*input, b.indices, centroid_b);
+                      // Sort in descending order of y coordinate
+                      return centroid_a.y() > centroid_b.y(); 
+        });
+        // take the first four clusters according to the oberservation
+        // The parameter four is an observation based on the point cloud data.
+        int size = std::min(static_cast<size_t>(4), target_clusters.size());
+        auto out = pcl::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
+        for(int i=0; i<size; ++i){
+            *out += pcl::PointCloud<pcl::PointXYZ>(*input, target_clusters[i].indices);
+        }
+        return out;
+    }
+ 
+    pcl::PointCloud<pcl::PointXYZ>::Ptr RingCalibration::ecExtract(
+        const pcl::PointCloud<pcl::PointXYZ>::Ptr& input,
+        fs::path path,
+        const std::string prefix,
+        ECSegStrategy *strategy
+    )
+    {
+        auto param = getParam().euclidean;
+        auto ec_out_indices = 
+            strategy->segment(getLogger(), param, system.sensor.cam_res, input);
+
+        #if SPDLOG_LEVEL_DEBUG >= ACTIVE_LOG_LEVEL
+            logger->debug("Writing the {} clusters of out denoised to: {}",
+                ec_out_indices.size(), path);
+            writeSegmentation<pcl::PointXYZ>(input, ec_out_indices, path, prefix + "ECSeg_", 100, logger);
+            logger->debug("Saving denoised reconstruction to {}", path / (prefix + "EC_out.ply"));
+            auto colored_ec_out = rm::colorizeClusters(input, ec_out_indices);
+            savePLY(path / (prefix + "EC_out.ply"), *colored_ec_out);
+        #endif
+
+        return strategy->extract(getLogger(), getParam().euclidean, input, ec_out_indices);
+    }
+
+    PcPtr<PointNormal> RingCalibration::normalSegmentation(
         pcl::PointCloud<pcl::PointXYZ>::Ptr& input,
         std::filesystem::path path,
         std::string prefix,
-        pcl::PointCloud<pcl::PointNormal>::Ptr& lateral,
-        pcl::PointCloud<pcl::PointNormal>::Ptr& base)
+        NormalSegStrategy *strategy)
+    {   
+        // normal_estimator.setRadiusSearch (system.sensor.cam_res*paramsradius_ratio);
+        auto param = getParam().reg_growing;
+        auto input_with_normals = 
+            strategy->normalEst(input, system.sensor.cam_res*param.radius_ratio,
+                               measure.ring.mid_height);
+        input.reset(); // Release the memory of the input point cloud after normalestimation
+        
+        auto segs = strategy->segment(getLogger(), param, input_with_normals,
+                                      getSystem().sensor, path, prefix);
+
+        pcl::PointIndices::Ptr lateral_indices = pcl::make_shared<pcl::PointIndices>();
+        pcl::PointIndices::Ptr base_indices = pcl::make_shared<pcl::PointIndices>();
+
+        strategy->extract(getLogger(), param, input_with_normals, 
+                         segs, lateral_indices, base_indices);
+
+        if(auto lateral = laterals[loc]){
+            pcl::copyPointCloud(*input_with_normals, *lateral_indices, *lateral);
+        }
+        if(auto base = bases[loc]){
+            pcl::copyPointCloud(*input_with_normals, *base_indices, *base);
+        }
+        return input_with_normals;
+    } // end normalSegmentation
+
+    PcPtr<PointNormal> NormalSegStrategy::normalEst(
+        const PcPtr<PointXYZ> &input,
+        float radius,
+        float mid_height)
+    {
+        // auto params = getParam().reg_growing;
+        auto normals = pcl::make_shared<pcl::PointCloud<pcl::Normal>>();
+        pcl::NormalEstimation<pcl::PointXYZ, pcl::Normal> normal_estimator;
+        // set the search method for the normal estimation
+        auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZ>>();
+        tree->setInputCloud (input);
+        normal_estimator.setSearchMethod (tree);
+        normal_estimator.setInputCloud (input);
+        normal_estimator.setRadiusSearch (radius);
+        // Set all the normals point into the center of the cylinder (0, mid_height, 0)
+        // later we can reverse the normals to point outside of the surface
+        // which is a requirement for many applications.
+        // normal_estimator.setViewPoint (0.0f, measure.ring.mid_height, 0.0f);
+        normal_estimator.setViewPoint (0.0f, mid_height, 0.0f);
+        // normal_estimator.setKSearch (500); 
+        normal_estimator.compute (*normals);
+
+        // Flip every normal to point AWAY from (0,cynlinder_center,0)
+        for (auto& n : normals->points) {
+            n.normal_x = -n.normal_x;
+            n.normal_y = -n.normal_y;
+            n.normal_z = -n.normal_z;
+        }
+
+        PcPtr<PointNormal> input_with_normals = pcl::make_shared<pcl::PointCloud<PointNormal>>();
+        pcl::concatenateFields(*input, *normals, *input_with_normals);
+        normals.reset();
+
+        input_with_normals->points.erase(
+            std::remove_if(input_with_normals->points.begin(), input_with_normals->points.end(),
+                [](const pcl::PointNormal& pt) {
+                    return std::isnan(pt.curvature);
+                }),
+            input_with_normals->points.end()
+        );
+        input_with_normals->width = static_cast<uint32_t>(input_with_normals->points.size());
+        input_with_normals->height = 1;
+        return input_with_normals;
+    }
+
+    std::vector<pcl::PointIndices> NormalSegStrategy::segment(
+        std::shared_ptr<spdlog::logger> logger,
+        const RegionGrowing &param,
+        const pcl::PointCloud<pcl::PointNormal>::Ptr &input,
+        const SensorCfg &sensor,
+        const std::filesystem::path &path,
+        const std::string &prefix)
+    {
+        auto tree_ = pcl::make_shared<pcl::search::KdTree<pcl::PointNormal>>();
+
+        pcl::RegionGrowing<pcl::PointNormal, pcl::PointNormal> reg;
+        reg.setResidualThreshold (sensor.cam_res * param.residual_ratio);
+        reg.setMinClusterSize (param.min_cluster_size);
+        reg.setMaxClusterSize (input->size());
+        tree_->setInputCloud (input);
+        reg.setSearchMethod (tree_);
+        reg.setNumberOfNeighbours (param.num_neighbors);
+        reg.setInputCloud (input);
+        reg.setInputNormals (input);
+
+        float curv_thld = 0.0;
+        if(param.curvature_type == OperationMode::MANUAL)
         {
-            auto params = getParam().reg_growing;
-            auto normals = pcl::make_shared<pcl::PointCloud <pcl::Normal>>();
-            pcl::NormalEstimation<pcl::PointXYZ, pcl::Normal> normal_estimator;
-            // set the search method for the normal estimation
-            auto tree = pcl::make_shared<pcl::search::KdTree<pcl::PointXYZ>>();
-            tree->setInputCloud (input);
-            normal_estimator.setSearchMethod (tree);
-            normal_estimator.setInputCloud (input);
-            normal_estimator.setRadiusSearch (system.sensor.cam_res*params.radius_ratio);
-            // Set all the normals point into the center of the cylinder (0, mid_height, 0)
-            // later we can reverse the normals to point outside of the surface
-            // which is a requirement for many applications.
-            normal_estimator.setViewPoint (0.0f, measure.ring.mid_height, 0.0f);
-            // normal_estimator.setKSearch (500); 
-            normal_estimator.compute (*normals);
-
-            // Flip every normal to point AWAY from (0,cynlinder_center,0)
-            for (auto& n : normals->points) {
-                n.normal_x = -n.normal_x;
-                n.normal_y = -n.normal_y;
-                n.normal_z = -n.normal_z;
-            }
-
-            auto input_with_normals = pcl::make_shared<pcl::PointCloud<pcl::PointNormal>>();
-            pcl::concatenateFields(*input, *normals, *input_with_normals);
-            input.reset();
-            normals.reset();
-
-            input_with_normals->points.erase(
-                std::remove_if(input_with_normals->points.begin(), input_with_normals->points.end(),
-                    [](const pcl::PointNormal& pt) {
-                        return std::isnan(pt.curvature);
-                    }),
-                input_with_normals->points.end()
-            );
-            input_with_normals->width = static_cast<uint32_t>(input_with_normals->points.size());
-            input_with_normals->height = 1;
-            
-            auto tree_ = pcl::make_shared<pcl::search::KdTree<pcl::PointNormal>>();
-
-            pcl::RegionGrowing<pcl::PointNormal, pcl::PointNormal> reg;
-            reg.setResidualThreshold (system.sensor.cam_res * params.residual_ratio);
-            reg.setMinClusterSize (params.min_cluster_size);
-            reg.setMaxClusterSize (input_with_normals->size());
-            tree_->setInputCloud (input_with_normals);
-            reg.setSearchMethod (tree_);
-            reg.setNumberOfNeighbours (params.num_neighbors);
-            reg.setInputCloud (input_with_normals);
-            reg.setInputNormals (input_with_normals);
-
-            float curv_thld = 0.0;
-            if(params.curvature_type == OperationMode::MANUAL)
+            reg.setCurvatureThreshold (param.curvature_thld);
+        } else if(param.curvature_type == OperationMode::AUTO)
+        {
+            curv_thld = getCurvThld(input, path / (prefix + "curv_clustering_visualization.ply"),
+                                    param, sensor.scan_num, logger);
+            if (curv_thld < 0.0f)
             {
-                reg.setCurvatureThreshold (params.curvature_thld);
-            } else if(params.curvature_type == OperationMode::AUTO)
-            {
-                curv_thld = getCurvThld(input_with_normals, 
-                    path / (prefix + "curv_clustering_visualization.ply"), params, getScanNum(), logger);
-                if (curv_thld < 0.0f)
-                {
-                    std::string error_msg = "Failed to determine curvature threshold automatically. "
-                        "Please check the log for details or set the curvature threshold manually.";
-                    SPDLOG_LOGGER_ERROR(logger, error_msg);
-                    throw std::runtime_error(error_msg);
-                }
-                reg.setCurvatureThreshold (curv_thld);
-                SPDLOG_LOGGER_INFO(logger, "Curvature threshold is automatically determined.");
-            } else 
-            {
-                std::string error_msg = "Invalid curvature threshold type " +
-                    std::to_string(static_cast<int>(params.curvature_type)) +
-                                   ". Please check the configuration.";
+                std::string error_msg = "Failed to determine curvature threshold automatically. "
+                    "Please check the log for details or set the curvature threshold manually.";
                 SPDLOG_LOGGER_ERROR(logger, error_msg);
                 throw std::runtime_error(error_msg);
             }
+            reg.setCurvatureThreshold (curv_thld);
+            SPDLOG_LOGGER_INFO(logger, "Curvature threshold is automatically determined.");
+        } else 
+        {
+            std::string error_msg = "Invalid curvature threshold type " +
+                std::to_string(static_cast<int>(param.curvature_type)) +
+                               ". Please check the configuration.";
+            SPDLOG_LOGGER_ERROR(logger, error_msg);
+            throw std::runtime_error(error_msg);
+        }
 
-            if(params.normal_type == OperationMode::MANUAL)
-            {
-                reg.setSmoothnessThreshold (params.smooth_thld);
-            } else if(params.normal_type == OperationMode::AUTO)
-            {
-                SPDLOG_LOGGER_INFO(logger, "Normal threshold is automatically determined.");
-                float normal_thld = getNormalThld(input_with_normals, 
-                    path / (prefix + "normal_clustering_visualization.ply"), params,logger);
-                reg.setSmoothnessThreshold (normal_thld);
-                SPDLOG_LOGGER_INFO(logger, "Smoothness threshold is automatically determined.");
-            } else 
-            {
-                SPDLOG_LOGGER_ERROR(logger, "Invalid smoothness threshold type: {}",
-                    static_cast<int>(params.normal_type));
-                return nullptr;
-            }
+        if(param.normal_type == OperationMode::MANUAL)
+        {
+            reg.setSmoothnessThreshold (param.smooth_thld);
+        } else if(param.normal_type == OperationMode::AUTO)
+        {
+            SPDLOG_LOGGER_INFO(logger, "Normal threshold is automatically determined.");
+            float normal_thld = getNormalThld(input, 
+                path / (prefix + "normal_clustering_visualization.ply"), logger);
+            reg.setSmoothnessThreshold (normal_thld);
+            SPDLOG_LOGGER_INFO(logger, "Smoothness threshold is automatically determined.");
+        } else 
+        {
+            std::string error_msg = "Invalid smoothness threshold type " +
+                std::to_string(static_cast<int>(param.normal_type)) +
+                               ". Please check the configuration.";
+            SPDLOG_LOGGER_ERROR(logger, error_msg);
+            throw std::runtime_error(error_msg);
+        }
 
-            SPDLOG_EXEC(logger, spdl::debug, visualizeCurvature(input_with_normals, curv_thld, 
+        std::vector <pcl::PointIndices> seg_indices;
+        reg.extract (seg_indices);
+        std::sort(seg_indices.begin(), seg_indices.end(),
+                 // Sort in descending order of cluster size
+                 [](const pcl::PointIndices& a, const pcl::PointIndices& b)
+                 {
+                     return a.indices.size() > b.indices.size();
+                 }
+        );
+
+        // Log helper
+        {
+            SPDLOG_EXEC(logger, spdl::debug, visualizeCurvature(input, curv_thld, 
                 path / (prefix + "curvature_binary.ply"), logger));
-            SPDLOG_EXEC(logger, spdl::debug, visualizeCurvature(input_with_normals, 0.0, 
+            SPDLOG_EXEC(logger, spdl::debug, visualizeCurvature(input, 0.0, 
                 path / (prefix + "curvature_max_min.ply"), logger));
-            SPDLOG_EXEC(logger, spdl::debug, visualizeNormal(input_with_normals,
+            SPDLOG_EXEC(logger, spdl::debug, visualizeNormal(input,
                 path / (prefix + "normal_normalized_visualization.ply"), logger));
-            
-            std::vector <pcl::PointIndices> seg_indices;
-            reg.extract (seg_indices);
-            std::sort(seg_indices.begin(), seg_indices.end(),
-                     // Sort in descending order of cluster size
-                     [](const pcl::PointIndices& a, const pcl::PointIndices& b)
-                     {
-                         return a.indices.size() > b.indices.size();
-                     }
-            ); 
             
             SPDLOG_LOGGER_DEBUG(logger, "Write the {} clusters of out segmented to: {}",
                 seg_indices.size(), path);
             SPDLOG_EXEC(logger, spdl::debug, 
-                rm::writeSegmentation<pcl::PointNormal>(input_with_normals, seg_indices,
+                rm::writeSegmentation<pcl::PointNormal>(input, seg_indices,
                     path, prefix + "RGSeg_", 10, logger));
-
+    
             SPDLOG_LOGGER_DEBUG(logger, "Saving the downsampled PC ({} points) to {}",
-                          input_with_normals->size(), path / (prefix + "normal.ply"));
-
+                          input->size(), path / (prefix + "normal.ply"));
+    
             pcl::PointCloud <pcl::PointXYZRGB>::Ptr colored_cloud = reg.getColoredCloud ();
             SPDLOG_LOGGER_INFO(logger, "Saving the colored segmented point cloud to {}",
                 path / (prefix + "segmented.ply"));
             SPDLOG_EXEC(logger, spdl::info, 
                 savePLY(path / (prefix + "segmented.ply"), *colored_cloud));
-            SPDLOG_EXEC(logger, spdl::debug, 
-                savePLY(path / (prefix + "normal.ply"), *input_with_normals));
-            if (seg_indices.size() < 2)
+            SPDLOG_EXEC(logger, spdl::debug, savePLY(path / (prefix + "normal.ply"), *input));
+        }
+
+        if (seg_indices.size() < 2)
+        {
+            std::string error_msg = "Failed to apply ECSegmentation: not enough segments"
+            " found. Please check the log for details or set the curvature threshold and"
+            " smoothness threshold manually.";
+            SPDLOG_LOGGER_ERROR(logger, error_msg);
+            throw std::runtime_error(error_msg);
+        }
+        
+        return seg_indices;
+    }
+    
+    void IONormalSegStrategy::extract(
+        std::shared_ptr<spdlog::logger> logger,
+        RegionGrowing &param,
+        const pcl::PointCloud<pcl::PointNormal>::Ptr &input,
+        const std::vector<pcl::PointIndices> &indices,
+        pcl::PointIndices::Ptr &lateral,
+        pcl::PointIndices::Ptr &base)
+    {
+        // select the cluster lateral and the base
+        int lateral_idx = 0, base_idx = 1;
+        Eigen::Vector4f lateral_centroid, base_centroid;
+        pcl::compute3DCentroid(*input, indices[lateral_idx], lateral_centroid);
+        pcl::compute3DCentroid(*input, indices[base_idx], base_centroid);
+        if (!(lateral_centroid.y() < base_centroid.y()))
+        {
+            std::swap(lateral_idx, base_idx);
+        }
+        lateral = pcl::make_shared<pcl::PointIndices>(indices[lateral_idx]);
+        base = pcl::make_shared<pcl::PointIndices>(indices[base_idx]);
+    }
+
+    void UnderNormalSegStrategy::extract(
+        std::shared_ptr<spdlog::logger> logger,
+        RegionGrowing &param,
+        const pcl::PointCloud<pcl::PointNormal>::Ptr &input,
+        const std::vector<pcl::PointIndices> &segs,
+        pcl::PointIndices::Ptr &lateral,
+        pcl::PointIndices::Ptr &base)
+    {
+        int num_of_segs = segs.size();
+        cv::Mat feature(num_of_segs, 1, CV_32F); // the feature vector is the size oftheclusters
+        // The k is set based on the observation of the point cloud data.
+        // The scan from under consists of three four parts, which are separated bythe cross.
+        // So the base and the lateral are separated into more smaller segments.
+        // We usually have three kinds of segments, the first kind with the mostpoints,
+        // which are parts of the lateral, the second kind with moderate number ofpoints, which are
+        // parts of the base, and the third kind with the least number of points, which are noise.
+        int k = param.cluster_size; // number of clusters in k-means
+        for (int i = 0; i < num_of_segs; ++i)
+        {
+            feature.at<float>(i, 0) = segs[i].indices.size();
+        }
+        cv::Mat labels, centers;
+        cv::TermCriteria criteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT,1000, 1.0);
+        cv::kmeans(feature, k, labels, criteria, 3, cv::KMEANS_PP_CENTERS, centers);
+
+        // This cluster is to discard.
+        cv::Point min_loc;
+        cv::minMaxLoc(centers, nullptr, nullptr, &min_loc, nullptr);
+        int discard = min_loc.y; // the cluster with the smallest size
+        std::vector<int> target;
+        for (int i = 0; i < num_of_segs; ++i){
+            
+            if (labels.at<int>(i, 0) != discard)
             {
-                std::string error_msg = "Failed to apply ECSegmentation: not enough segments"
-                " found. Please check the log for details or set the curvature threshold and"
-                " smoothness threshold manually.";
-                SPDLOG_LOGGER_ERROR(logger, error_msg);
-                throw std::runtime_error(error_msg);
+                target.push_back(i);
             }
+        }
 
-            pcl::PointIndices::Ptr lateral_indices = pcl::make_shared<pcl::PointIndices>();
-            pcl::PointIndices::Ptr base_indices = pcl::make_shared<pcl::PointIndices>();
+        // the feature vector is the y coordinate of the centroid
+        cv::Mat feature_y(target.size(), 1, CV_32F);
+        for (int i = 0; i < target.size(); ++i)
+        {
+            Eigen::Vector4f centroid;
+            pcl::compute3DCentroid(*input, segs[target[i]].indices, centroid);
+            feature_y.at<float>(i, 0) = centroid.y();
+        }
+        cv::Mat labels_y, centers_y;
+        cv::TermCriteria criteria_y(cv::TermCriteria::EPS + cv::TermCriteria::COUNT,1000, 10);
+        // Here k=2, because we have base and lateral
+        // Set the number of tries to 3, and select the best result
+        cv::kmeans(feature_y, 2, labels_y, criteria_y, 3, cv::KMEANS_PP_CENTERS,centers_y);
+        // The cluster with the largest y coordinate is the lateral, and the other isthe base.
+        double y1 = centers_y.at<float>(0, 0);
+        double y2 = centers_y.at<float>(1, 0);
+        // set y1 to be the larger one, and y2 to be the smaller one.
+        if(y1 < y2)
+        {
+            std::swap(y1, y2);
+            labels_y = 1 - labels_y; // swap the labels accordingly
+        }
+        SPDLOG_LOGGER_INFO(logger, "Y coordinates of the lateral and base clustersare: {} and{}", y1, y2);
 
-            if (loc != rm::ScanLocation::Under){
-                // select the cluster lateral and the base
-                int lateral_idx = 0, base_idx = 1;
-                Eigen::Vector4f lateral_centroid, base_centroid;
-                pcl::compute3DCentroid(*input_with_normals, seg_indices[lateral_idx], lateral_centroid);
-                pcl::compute3DCentroid(*input_with_normals, seg_indices[base_idx], base_centroid);
-                if (!(lateral_centroid.y() < base_centroid.y()))
-                {
-                    std::swap(lateral_idx, base_idx);
-                }
-                lateral_indices = pcl::make_shared<pcl::PointIndices>(seg_indices[lateral_idx]);
-                base_indices = pcl::make_shared<pcl::PointIndices>(seg_indices[base_idx]);
-
-            } else 
-            // Processing of segmentation for the underneath scan.
-            // First cluster the segmengts according to the size of the segmengts,
-            // This step is designed to remove the noisy small segments.
-            // Then cluster the remaining segments according to the y coordinate
-            // of the centroid to separate the base and the lateral.
-            {
-                auto segs = seg_indices;
-                int num_of_segs = segs.size();
-                cv::Mat feature(num_of_segs, 1, CV_32F); // the feature vector is the size of the clusters
-                // The k is set based on the observation of the point cloud data.
-                // The scan from under consists of three four parts, which are separated by the cross.
-                // So the base and the lateral are separated into more smaller segments.
-                // We usually have three kinds of segments, the first kind with the most points,
-                // which are parts of the lateral, the second kind with moderate number of points, which are
-                // parts of the base, and the third kind with the least number of points, which are noise.
-                int k = params.cluster_size; // number of clusters in k-means
-                for (int i = 0; i < num_of_segs; ++i)
-                {
-                    feature.at<float>(i, 0) = segs[i].indices.size();
-                }
-                cv::Mat labels, centers;
-                cv::TermCriteria criteria(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 1000, 1.0);
-                cv::kmeans(feature, k, labels, criteria, 3, cv::KMEANS_PP_CENTERS, centers);
-
-                // This cluster is to discard.
-                cv::Point min_loc;
-                cv::minMaxLoc(centers, nullptr, nullptr, &min_loc, nullptr);
-                int dsicard = min_loc.y; // the cluster with the smallest size
-                std::vector<pcl::PointIndices> target_clusters;
-                for (int i = 0; i < num_of_segs; ++i){
-                    
-                    if (labels.at<int>(i, 0) != dsicard)
-                    {
-                        target_clusters.push_back(segs[i]);
-                    }
-                }
-
-                // the feature vector is the y coordinate of the centroid
-                cv::Mat feature_y(target_clusters.size(), 1, CV_32F);
-                for (int i = 0; i < target_clusters.size(); ++i)
-                {
-                    Eigen::Vector4f centroid;
-                    pcl::compute3DCentroid(*input_with_normals, target_clusters[i].indices, centroid);
-                    feature_y.at<float>(i, 0) = centroid.y();
-                }
-                cv::Mat labels_y, centers_y;
-                cv::TermCriteria criteria_y(cv::TermCriteria::EPS + cv::TermCriteria::COUNT, 1000, 1.0);
-                // Here k=2, because we have base and lateral
-                // Set the number of tries to 3, and select the best result
-                cv::kmeans(feature_y, 2, labels_y, criteria_y, 3, cv::KMEANS_PP_CENTERS, centers_y);
-                // The cluster with the largest y coordinate is the lateral, and the other is the base.
-                double y1 = centers_y.at<float>(0, 0);
-                double y2 = centers_y.at<float>(1, 0);
-                // set y1 to be the larger one, and y2 to be the smaller one.
-                if(y1 < y2)
-                {
-                    std::swap(y1, y2);
-                    labels_y = 1 - labels_y; // swap the labels accordingly
-                }
-                SPDLOG_LOGGER_INFO(logger, "Y coordinates of the lateral and base clusters are: {} and {}", y1, y2);
-
-                for (int i = 0; i < target_clusters.size(); ++i)
-                {   
-                    SPDLOG_LOGGER_DEBUG(logger, "The y coordinate of the segment {} is: {}, in cluster {}",
-                        i, feature_y.at<float>(i, 0), labels_y.at<int>(i, 0));
-
-                    if (labels_y.at<int>(i, 0)==0)
-                    {   
-                        lateral_indices->indices.reserve(lateral_indices->indices.size() 
-                                                         + target_clusters[i].indices.size());
-                        lateral_indices->indices.insert(lateral_indices->indices.end(),
-                                                        target_clusters[i].indices.begin(),
-                                                        target_clusters[i].indices.end());
-                    }
-                    else
-                    {
-                        base_indices->indices.reserve(base_indices->indices.size() 
-                                                      + target_clusters[i].indices.size());
-                        base_indices->indices.insert(base_indices->indices.end(),
-                                                     target_clusters[i].indices.begin(),
-                                                     target_clusters[i].indices.end());
-                    }
-                }
-            }
-
-            if(lateral != nullptr){
-                pcl::copyPointCloud(*input_with_normals, *lateral_indices, *lateral);
-            }
-            if(base != nullptr){
-                pcl::copyPointCloud(*input_with_normals, *base_indices, *base);
-            }
-            return input_with_normals;
-        } // end normalSegmentation
+        for (int i = 0; i < target.size(); ++i)
+        {   
+            SPDLOG_LOGGER_DEBUG(logger, "The y coordinate of the segment {} is: {}, in cluster {}",
+                i, feature_y.at<float>(i, 0), labels_y.at<int>(i, 0));
+            
+            auto & classified = labels_y.at<int>(i, 0) == 0 ? lateral : base;
+            classified->indices.reserve(classified->indices.size() + segs[target[i]].indices.size());
+            classified->indices.insert(
+                classified->indices.end(),
+                segs[target[i]].indices.begin(),
+                segs[target[i]].indices.end()
+            );
+        }
+    }
 } // end namespace rm

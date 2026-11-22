@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "param.hpp"
 #include "log.hpp"
+#include "denoise.hpp"
 #include <Eigen/Core>
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -183,7 +184,7 @@ namespace RingMeasure {
 
             const auto & baseFit() const { return base_fit; }
 
-            ParamTune getParam() const { return param; }
+            const ParamTune & getParam() const { return param; }
             void setParam(const ParamTune &param_) { param = param_; }
 
         protected:
@@ -239,9 +240,9 @@ namespace RingMeasure {
              */
             pcl::PointCloud<pcl::PointXYZ>::Ptr
             ecExtract(const pcl::PointCloud<pcl::PointXYZ>::Ptr& input,
-                      int min_cluster_size,
                       fs::path path,
-                      const std::string prefix
+                      const std::string prefix,
+                      ECSegStrategy *strategy
             );
 
             /**
@@ -249,8 +250,7 @@ namespace RingMeasure {
              * @param input Pointer to source point cloud.
              * @param path Export directory path.
              * @param prefix Filename prefix for exports.
-             * @param lateral Reference to output lateral point cloud.
-             * @param base Reference to output base point cloud.
+             * @param strategy Pointer to the normal segmentation strategy.
              * @return pcl::PointCloud<pcl::PointNormal>::Ptr Processed normal point cloud.
              */
             pcl::PointCloud<pcl::PointNormal>::Ptr
@@ -258,8 +258,7 @@ namespace RingMeasure {
                 pcl::PointCloud<pcl::PointXYZ>::Ptr& input,
                 fs::path path,
                 const std::string prefix,
-                pcl::PointCloud<pcl::PointNormal>::Ptr& lateral,
-                pcl::PointCloud<pcl::PointNormal>::Ptr& base
+                NormalSegStrategy *strategy
             );
     
         protected:

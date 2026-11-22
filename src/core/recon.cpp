@@ -35,7 +35,7 @@ void RingMeasure::RingCalibration::reconstruct(const fs::path& path_)
 
     Eigen::Matrix4f T_affine = Eigen::Matrix4f::Identity();
     T_affine(0, 0) = alpha;  T_affine(0, 1) = -beta; T_affine(0, 3) = pos.x;
-    T_affine(1, 0) = beta;   T_affine(1, 1) = alpha;  T_affine(1, 3) = pos.y;
+    T_affine(1, 0) = beta;   T_affine(1, 1) = alpha; T_affine(1, 3) = pos.y;
     
     const size_t max_res = sensor.scan_res;
     std::vector<float> x;
