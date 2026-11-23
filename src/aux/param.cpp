@@ -1,4 +1,5 @@
 #include "param.hpp"
+#include "3rdparty/mini_enum.hpp"
 #include <iomanip> 
 #include <inicpp.h>
 #include <iostream>
@@ -6,39 +7,9 @@
 
 namespace RingMeasure {
 
-    std::string operationModeToString(OperationMode mode) {
-        switch (mode) {
-            case OperationMode::AUTO:   return "auto";
-            case OperationMode::MANUAL: return "manual";
-        }
-        return "auto";
-    }
-
-    OperationMode stringToOperationMode(std::string_view str) {
-        if (str == "auto")   return OperationMode::AUTO;
-        if (str == "manual") return OperationMode::MANUAL;
-        throw std::invalid_argument("Invalid string for OperationMode: " + std::string(str));
-    }
-
-    std::string modesToString(Modes mode) {
-        switch (mode) {
-            case Modes::MODE1:     return "mode1";
-            case Modes::MODE2:     return "mode2";
-            case Modes::MODE3:     return "mode3";
-            case Modes::MODE_NUM:  break;
-        }
-        return "mode1";
-    }
-
-    Modes stringToModes(std::string_view str) {
-        if (str == "mode1")  return Modes::MODE1;
-        if (str == "mode2")  return Modes::MODE2;
-        if (str == "mode3")  return Modes::MODE3;
-        throw std::invalid_argument("Invalid string for Modes: " + std::string(str));
-    }
-
     void loadParam(const std::filesystem::path& param_cfg, struct ParamTune& param)
     {
+        using mini_enum::enum_cast;
         ini::IniFile param_ini(param_cfg.string());
 
         // Euclidean section
@@ -55,13 +26,13 @@ namespace RingMeasure {
         param.reg_growing.residual_ratio           = rg["residual_ratio"].as<float>();
         param.reg_growing.min_cluster_size         = rg["min_cluster_size"].as<int>();
         param.reg_growing.num_neighbors            = rg["num_neighbors"].as<int>();
-        param.reg_growing.curvature_type           = stringToOperationMode(rg["curvature_type"].as<std::string>());
-        param.reg_growing.normal_type              = stringToOperationMode(rg["normal_type"].as<std::string>());
+        param.reg_growing.curvature_type           = enum_cast<OperationMode>(rg["curvature_type"].as<std::string_view>(), true);
+        param.reg_growing.normal_type              = enum_cast<OperationMode>(rg["normal_type"].as<std::string_view>(), true);
         param.reg_growing.curvature_thld           = rg["curvature_thld"].as<float>();
         // Convert smooth_thld from degrees (INI) to radians (Struct)
         param.reg_growing.smooth_thld              = rg["smooth_thld"].as<float>() * (static_cast<float>(M_PI) / 180.0f);
         param.reg_growing.cluster_size             = rg["cluster_size"].as<int>();
-        param.reg_growing.curv_thld_mode           = stringToModes(rg["curv_thld_mode"].as<std::string>());
+        param.reg_growing.curv_thld_mode           = enum_cast<Modes>(rg["curv_thld_mode"].as<std::string_view>(), true);
         param.reg_growing.curv_thld_ratio          = rg["curv_thld_ratio"].as<float>();
         param.reg_growing.normal_thld_cluster_size = rg["normal_thld_cluster_size"].as<int>();
 
@@ -91,6 +62,7 @@ namespace RingMeasure {
 
     void dumpParam(const std::filesystem::path& param_cfg, const struct ParamTune& param, std::ios_base::openmode mode)
     {
+        using mini_enum::enum_name;
         ini::IniFile param_ini;
 
         // Euclidean section
@@ -107,13 +79,13 @@ namespace RingMeasure {
         rg["residual_ratio"]           = param.reg_growing.residual_ratio;
         rg["min_cluster_size"]         = param.reg_growing.min_cluster_size;
         rg["num_neighbors"]            = param.reg_growing.num_neighbors;
-        rg["curvature_type"]           = operationModeToString(param.reg_growing.curvature_type);
-        rg["normal_type"]              = operationModeToString(param.reg_growing.normal_type);
+        rg["curvature_type"]           = enum_name<OperationMode>(param.reg_growing.curvature_type);
+        rg["normal_type"]              = enum_name<OperationMode>(param.reg_growing.normal_type);
         rg["curvature_thld"]           = param.reg_growing.curvature_thld;
         // Convert smooth_thld from radians (Struct) back to degrees (INI)
         rg["smooth_thld"]              = param.reg_growing.smooth_thld * (180.0f / static_cast<float>(M_PI));
         rg["cluster_size"]             = param.reg_growing.cluster_size;
-        rg["curv_thld_mode"]           = modesToString(param.reg_growing.curv_thld_mode);
+        rg["curv_thld_mode"]           = enum_name<Modes>(param.reg_growing.curv_thld_mode);
         rg["curv_thld_ratio"]          = param.reg_growing.curv_thld_ratio;
 
         // PrimitiveFit section

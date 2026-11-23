@@ -49,32 +49,6 @@ namespace RingMeasure {
         std::ofstream outFile(sys_cfg);
         system_ini.encode(outFile);
     }
-    
-    ScanLocation stringToScanLocation(std::string_view str) {
-        if (str == "In")    return ScanLocation::In;
-        else if (str == "Out")   return ScanLocation::Out;
-        else if (str == "Under") return ScanLocation::Under;
-        throw std::invalid_argument("Invalid string for ScanLocation: " + std::string(str));
-    }
-    
-    RingType stringToRingType(std::string_view str) {
-        if (str == "GR") return RingType::GR;
-        else if (str == "FR") return RingType::FR;
-        else if (str == "RR") return RingType::RR;
-        throw std::invalid_argument("Invalid string for RingType: " + std::string(str));
-    }
-
-    ProcessType stringToProcessType(std::string_view str) {
-        if (str == "rot") return ProcessType::ROT;
-        else if (str == "trans") return ProcessType::TRANS;
-        throw std::invalid_argument("Invalid string for ProcessType: " + std::string(str));
-    }
-
-    PhaseType stringToPhaseType(std::string_view str) {
-        if (str == "cali") return PhaseType::CALI;
-        else if (str == "veri") return PhaseType::VERI;
-        throw std::invalid_argument("Invalid string for PhaseType: " + std::string(str));
-    }
 
     void loadMeasureConfig(const std::filesystem::path& measure_cfg, struct MeasureCfg& measure)
     {

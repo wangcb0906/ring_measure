@@ -2,52 +2,12 @@
 
 #include <string>
 #include <filesystem>
-#include <array>
 #include <iostream>
+#include "3rdparty/mini_enum.hpp"
+#include "3rdparty/enum_array.hpp"
 namespace RingMeasure{
 
-    using str = std::string;
-
-    // Primary template: defaults to false
-    template <typename T, typename = void>
-    struct has_num : std::false_type {};
-    
-    // Specialization: succeeds only if T::NUM is a valid expression
-    template <typename T>
-    struct has_num<T, std::void_t<decltype(T::NUM)>> : std::true_type {};
-    
-    template <typename T>
-    inline constexpr bool has_num_v = has_num<T>::value;
-    
-    /**
-     * @struct  EnumArray
-     * @brief   std::array wrapper that supports indexing via `enum` keys.
-     * @details Inherits from `std::array<T, N>` to preserve all features, 
-     *              and standard container traits while overloading `operator[]`
-     *              with zero runtime overhead.
-     * @tparam  Enum Scoped enumeration type used as the index key. Must define 
-     *          a trailing `NUM` enumerator if the default size parameter is used.
-     * @tparam  T The element type stored in the array.
-     * @tparam  N The number of elements in the array (static_cast<size_t>(NUM)).
-     * @note    Enumerators must be contiguous and zero-based (0, 1, ..., NUM-1).
-     */
-    template <typename Enum, typename T, size_t N = static_cast<size_t>(Enum::NUM)>
-    struct EnumArray : std::array<T, N> {
-        static_assert(has_num_v<Enum> || N != 0,
-                      "Enum must define a 'NUM' enumerator (or specify size N explicitly).");
-        constexpr T& operator[](Enum e) noexcept {
-            return std::array<T, N>::operator[](static_cast<size_t>(e));
-        }
-        constexpr T& operator[](size_t idx) noexcept {
-            return std::array<T, N>::operator[](idx);
-        }
-        constexpr const T& operator[](Enum e) const noexcept {
-            return std::array<T, N>::operator[](static_cast<size_t>(e));
-        }
-        constexpr const T& operator[](size_t idx) const noexcept {
-            return std::array<T, N>::operator[](idx);
-        }
-    };
+    using mini_enum::enum_name;
 
     /// @brief Scan location options relative to the measurement setup.
     enum class ScanLocation
@@ -83,28 +43,6 @@ namespace RingMeasure{
         NUM
     };
 
-    /**
-     * @brief Converts a ScanLocation enum value to its string representation.
-     * @param loc The ScanLocation enum value.
-     * @return constexpr std::string_view String representation of the location.
-     */
-    constexpr std::string_view scanLocationToString(ScanLocation loc) {
-        switch (loc) {
-            case ScanLocation::In:    return "In";
-            case ScanLocation::Out:   return "Out";
-            case ScanLocation::Under: return "Under";
-            default: break;
-        }
-        return "UNKNOWN";
-    }
-
-    /**
-     * @brief Converts a string view to its corresponding ScanLocation enum value.
-     * @param str String view representing the scan location.
-     * @return ScanLocation The matching enum value.
-     */
-    ScanLocation stringToScanLocation(std::string_view str);
-
     /// @brief Types of manufacturing rings being measured.
     enum class RingType
     {
@@ -117,27 +55,6 @@ namespace RingMeasure{
         NUM,
     };
 
-    /**
-     * @brief Converts a RingType enum value to its string representation.
-     * @param rt The RingType enum value.
-     * @return constexpr std::string_view String representation of the ring type.
-     */
-    constexpr std::string_view ringTypeToString(RingType rt) {
-        switch (rt) {
-            case RingType::GR: return "GR";
-            case RingType::FR: return "FR";
-            case RingType::RR: return "RR";
-        }
-        return "UNKNOWN";
-    }
-
-    /**
-     * @brief Converts a string view to its corresponding RingType enum value.
-     * @param str String view representing the ring type.
-     * @return RingType The matching enum value.
-     */
-    RingType stringToRingType(std::string_view str);
-
     /// @brief Types of processing operations applied.
     enum class ProcessType
     {   
@@ -148,26 +65,6 @@ namespace RingMeasure{
         NUM
     };
 
-    /**
-     * @brief Converts a ProcessType enum value to its string representation.
-     * @param pt The ProcessType enum value.
-     * @return constexpr std::string_view String representation of the process type.
-     */
-    constexpr std::string_view processTypeToString(ProcessType pt) {
-        switch (pt) {
-            case ProcessType::ROT: return "rot";
-            case ProcessType::TRANS: return "trans";
-        }
-        return "UNKNOWN";
-    }
-
-    /**
-     * @brief Converts a string view to its corresponding ProcessType enum value.
-     * @param str String view representing the process type.
-     * @return ProcessType The matching enum value.
-     */
-    ProcessType stringToProcessType(std::string_view str);
-
     /// @brief Execution phase types for the workflow.
     enum class PhaseType
     {
@@ -177,26 +74,6 @@ namespace RingMeasure{
         VERI,
         NUM
     };
-
-    /**
-     * @brief Converts a PhaseType enum value to its string representation.
-     * @param pt The PhaseType enum value.
-     * @return constexpr std::string_view String representation of the phase type.
-     */
-    constexpr std::string_view phaseTypeToString(PhaseType pt) {
-        switch (pt) {
-            case PhaseType::CALI: return "cali";
-            case PhaseType::VERI: return "veri";
-        }
-        return "UNKNOWN";
-    }
-
-    /**
-     * @brief Converts a string view to its corresponding PhaseType enum value.
-     * @param str String view representing the phase type.
-     * @return PhaseType The matching enum value.
-     */
-    PhaseType stringToPhaseType(std::string_view str);
 
     /**
      * @brief Configuration parameters for hardware sensors.

@@ -29,12 +29,12 @@ namespace RingMeasure {
         fs::path path_seg,
         bool free_raw)
     {
-        auto ss = scanLocationToString(loc);
+        auto ss = enum_name<ScanLocation>(loc);
         auto & in = raw_recs[loc];
         if(!in || in->empty())
         {
             SPDLOG_LOGGER_ERROR(logger, "No valid point cloud data for {} scan."
-                " Denoising aborted.", str(ss));
+                " Denoising aborted.", ss);
             return;
         }
         auto misc = getParam().misc;
@@ -42,7 +42,7 @@ namespace RingMeasure {
         Eigen::Vector4f min_pt, max_pt;
         pcl::getMinMax3D(*in, min_pt, max_pt);
         SPDLOG_LOGGER_INFO(logger, "Reconstructed point cloud from {} scan: {} points.",
-                           str(ss), in->size());
+                           ss, in->size());
         SPDLOG_LOGGER_TRACE(logger,"Bounding box of the reconstruction:");
         SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
                             min_pt.x(), min_pt.y(), min_pt.z());
@@ -71,7 +71,7 @@ namespace RingMeasure {
         std::string prefix;
         if(phase_type != rm::PhaseType::VERI)
         {
-            prefix = std::string(processTypeToString(process_type)) + "_";
+            prefix = str(enum_name<ProcessType>(process_type)) + "_";
         }
 
         pcl::PointCloud<pcl::PointXYZ>::Ptr ec_denoised;
@@ -89,9 +89,9 @@ namespace RingMeasure {
         }
         
         // write the point cloud to disk
-        fs::path file_name = prefix + "original_recon_" + str(ss) + ".ply";
+        fs::path file_name = prefix + "original_recon_" + str(enum_name<ScanLocation>(loc)) + ".ply";
         SPDLOG_LOGGER_DEBUG(logger, "Reconstructed point cloud from {} scan: {} points",
-                            str(ss), downsampled->size());
+                            enum_name<ScanLocation>(loc), downsampled->size());
         SPDLOG_EXEC(logger, spdl::debug, savePLY(path_den / file_name, *downsampled));
         SPDLOG_LOGGER_DEBUG(logger, "Saving reconstructed point cloud to {}", path_den / file_name);
         downsampled.reset(); // Release the downsampled cloud to save memory
@@ -131,7 +131,7 @@ namespace RingMeasure {
             rec_normals[loc].reset();
             SPDLOG_LOGGER_INFO(logger, "Memory saving mode is enabled. "
                 "The point cloud with normals for scan {} is released.", 
-                scanLocationToString(loc));
+                enum_name<ScanLocation>(loc));
         }
     }
 
@@ -142,7 +142,7 @@ namespace RingMeasure {
         if(!lateral || lateral->empty())
         {
             SPDLOG_LOGGER_ERROR(logger, "No valid lateral point cloud data for {} scan. "
-                "Rotation calibration aborted.", str(scanLocationToString(loc)));
+                "Rotation calibration aborted.", enum_name<ScanLocation>(loc));
             return;
         }
           
@@ -303,14 +303,14 @@ namespace RingMeasure {
         auto & lateral = laterals[loc];
         if(!base || base->empty())
         {
-            std::string error_msg = "No valid base point cloud data for " + str(scanLocationToString(loc))
+            std::string error_msg = "No valid base point cloud data for " + str(enum_name<ScanLocation>(loc))
                 + " scan. Translation calibration aborted.";
             SPDLOG_LOGGER_ERROR(logger, error_msg);
             throw std::runtime_error(error_msg);
         }
         if(!lateral || lateral->empty())
         {
-            std::string error_msg = "No valid lateral point cloud data for " + str(scanLocationToString(loc))
+            std::string error_msg = "No valid lateral point cloud data for " + str(enum_name<ScanLocation>(loc))
                 + " scan. Translation calibration aborted.";
             SPDLOG_LOGGER_ERROR(logger, error_msg);
             throw std::runtime_error(error_msg);
@@ -474,7 +474,7 @@ namespace RingMeasure {
             SPDLOG_LOGGER_ERROR(logger, error_msg);
             throw std::runtime_error(error_msg);
         }
-        auto ss = scanLocationToString(scan);
+        auto ss = enum_name<rm::ScanLocation>(scan);
         setScanLoc(scan);
         setPhaseType(rm::PhaseType::CALI);
         fs::path path_den, path_seg, path_SAC;
@@ -589,7 +589,7 @@ namespace RingMeasure {
             SPDLOG_LOGGER_ERROR(logger, error_msg);
             throw std::runtime_error(error_msg);
         }
-        auto ss = scanLocationToString(scan);
+        auto ss = enum_name<rm::ScanLocation>(scan);
         setScanLoc(scan);
         setPhaseType(rm::PhaseType::VERI);
         fs::path path_den, path_seg, path_SAC;

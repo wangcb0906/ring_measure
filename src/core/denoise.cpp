@@ -366,14 +366,13 @@ namespace RingMeasure {
         auto ec_out_indices = 
             strategy->segment(getLogger(), param, system.sensor.cam_res, input);
 
-        #if SPDLOG_LEVEL_DEBUG >= ACTIVE_LOG_LEVEL
-            logger->debug("Writing the {} clusters of out denoised to: {}",
-                ec_out_indices.size(), path);
-            writeSegmentation<pcl::PointXYZ>(input, ec_out_indices, path, prefix + "ECSeg_", 100, logger);
-            logger->debug("Saving denoised reconstruction to {}", path / (prefix + "EC_out.ply"));
-            auto colored_ec_out = rm::colorizeClusters(input, ec_out_indices);
-            savePLY(path / (prefix + "EC_out.ply"), *colored_ec_out);
-        #endif
+        SPDLOG_LOGGER_DEBUG(logger, "Writing the {} clusters of out denoised to: {}",
+            ec_out_indices.size(), path);
+        SPDLOG_EXEC(logger, spdl::debug, 
+            writeSegmentation<pcl::PointXYZ>(input, ec_out_indices, path, prefix + "ECSeg_", 100, logger));
+        SPDLOG_LOGGER_DEBUG(logger, "Saving denoised reconstruction to {}", path / (prefix + "EC_out.ply"));
+        SPDLOG_EXEC(logger, spdl::debug,
+            savePLY(path / (prefix + "EC_out.ply"), *input));
 
         return strategy->extract(getLogger(), getParam().euclidean, input, ec_out_indices);
     }

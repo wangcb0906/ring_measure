@@ -150,7 +150,7 @@ namespace RingMeasure
     void
     visualizeObliquity(const RingCalibration& cali, fs::path ply_path)
     {   
-        auto bases = cali.getBases();
+        auto & bases = cali.getBases();
         EnumArray<ScanLocation, PcPtr<pcl::PointXYZRGB>> clouds;
         for(int i = 0; i < static_cast<int>(ScanLocation::NUM); ++i)
         {

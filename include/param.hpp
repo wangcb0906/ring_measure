@@ -1,5 +1,4 @@
 #pragma once
-#include <string>
 #include <ios>
 #include <filesystem>
 
@@ -13,6 +12,7 @@ namespace RingMeasure {
         MANUAL,
         /// The threshold is automatically determined based on underlying statistics.
         AUTO,
+        NUM
     };
    
     /// @brief Moodes for threshold tuning, it varies for different scenarios.
@@ -21,7 +21,7 @@ namespace RingMeasure {
         MODE1,
         MODE2,
         MODE3,
-        MODE_NUM
+        NUM
     };
     
     /**
