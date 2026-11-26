@@ -111,7 +111,8 @@ namespace {
                 // The percentile index is out of bounds.
             }
             percentile_curv_thld = points[percentile_index][0];
-            SPDLOG_LOGGER_TRACE(logger, "Percentile index for curvature threshold: {} and value: {}", percentile_index, percentile_curv_thld);
+            SPDLOG_LOGGER_TRACE(logger, "Percentile index for curvature threshold: {} and value: {}",
+                percentile_index, percentile_curv_thld);
         }
         float curv_thld = 0.0f;
         switch(mode){

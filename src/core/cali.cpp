@@ -16,6 +16,61 @@
 #include <opencv2/core.hpp>
 #include <opencv2/geometry/2d.hpp>
 
+template <typename T>
+inline void debug_bbx(std::shared_ptr<spdlog::logger> logger,
+                      T cloud,
+                      std::string_view cloud_name) {
+    Eigen::Vector4f min_pt, max_pt;
+    pcl::getMinMax3D(*cloud, min_pt, max_pt);
+    SPDLOG_LOGGER_TRACE(logger,"Bounding box of the {}: ", cloud_name);
+    SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
+                        min_pt.x(), min_pt.y(), min_pt.z());
+    SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})",
+                            max_pt.x(), max_pt.y(), max_pt.z());
+}
+
+
+auto run_stage = [](std::shared_ptr<spdlog::logger> logger,
+                    std::string_view stage_name,
+                    std::string_view &loc,
+                    auto&& func)
+    {
+    SPDLOG_LOGGER_INFO(logger, "Starting {} for '{}' scan.", stage_name, loc);
+    auto start = std::chrono::steady_clock::now();
+    func();
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    SPDLOG_LOGGER_INFO(logger, "{} for '{}' scan completed ({} ms).", stage_name, loc, ms);
+};
+
+void inline init_logger(std::shared_ptr<spdlog::logger> &logger,
+                        const std::string_view &loc,
+                        const std::string_view &stage) 
+{
+    SPDLOG_LOGGER_INFO(logger, std::string(60, '='));
+    SPDLOG_LOGGER_INFO(logger, "Setting the location to '{}'.", loc);
+    SPDLOG_LOGGER_INFO(logger, std::string(60, '='));
+    SPDLOG_LOGGER_INFO(logger, "Starting {} for '{}' scan.", stage, loc);
+}
+
+
+inline void trace_ellipse(const std::shared_ptr<spdlog::logger>& logger,
+                          const std::shared_ptr<pcl::ModelCoefficients> &coef) {
+    SPDLOG_LOGGER_TRACE(logger, "--- Estimated 3D Ellipse Parameters ---");
+    SPDLOG_LOGGER_TRACE(logger, "Original Point (x,y,z): ({}, {}, {})", 
+                       coef->values[0], coef->values[1], coef->values[2]);
+    SPDLOG_LOGGER_TRACE(logger, "Major Axis {:.4f} and minor Axis {:.4f} ",
+                       coef->values[3], coef->values[4]);
+    SPDLOG_LOGGER_TRACE(logger, "Normal of the Ellipse (nx,ny,nz): ({}, {}, {})", 
+                       coef->values[5], coef->values[6], coef->values[7]);
+    SPDLOG_LOGGER_TRACE(logger, "Direction of the Major Axis (dx,dy,dz): ({}, {}, {})", 
+                       coef->values[8], coef->values[9], coef->values[10]);
+    float roundness = coef->values[4] / coef->values[3];
+    float angle = std::asin(roundness) * 180 / M_PI;
+    SPDLOG_LOGGER_TRACE(logger,"Roundness {}, estimated angle of the table {}",
+                        roundness, angle);
+}
+
 namespace RingMeasure {
 
     namespace fs=std::filesystem;
@@ -39,15 +94,9 @@ namespace RingMeasure {
         }
         auto misc = getParam().misc;
 
-        Eigen::Vector4f min_pt, max_pt;
-        pcl::getMinMax3D(*in, min_pt, max_pt);
         SPDLOG_LOGGER_INFO(logger, "Reconstructed point cloud from {} scan: {} points.",
                            ss, in->size());
-        SPDLOG_LOGGER_TRACE(logger,"Bounding box of the reconstruction:");
-        SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
-                            min_pt.x(), min_pt.y(), min_pt.z());
-        SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})",
-                            max_pt.x(), max_pt.y(), max_pt.z());
+        debug_bbx(logger, in, "reconstruction");
 
         auto downsampled = pcl::make_shared<pcl::PointCloud<PointXYZ>>();
         {
@@ -147,12 +196,10 @@ namespace RingMeasure {
         }
           
         // extract the bounding box of the lateral
+        debug_bbx(logger, lateral, "lateral");
+
         Eigen::Vector4f min_pt, max_pt;
         pcl::getMinMax3D(*lateral, min_pt, max_pt);
-        
-        SPDLOG_LOGGER_TRACE(logger,"Bounding box of the lateral:");
-        SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})", min_pt.x(), min_pt.y(), min_pt.z());
-        SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})", max_pt.x(), max_pt.y(), max_pt.z());
         
         // Configure the horizontal slicing for each cut.
         // We start to cut the cone from the bottom with an offset of 0.25*resample and end at the top 
@@ -162,7 +209,7 @@ namespace RingMeasure {
         auto resample = system.sensor.cam_res * getParam().misc.resample_ratio; 
         float min_height = min_pt.y(), max_height = max_pt.y();
         float start_pos = min_height + 0.25 * resample;
-        float end = max_height - 0.25 * resample;
+        // float end = max_height - 0.25 * resample;
         int num_slices =  (max_height - min_height - 0.5 * resample) / resample * 2;
         float sample_dist = resample / 2.0;
         
@@ -185,17 +232,19 @@ namespace RingMeasure {
         // at least 1% of the total points or 120 points
         int threshold = std::max(params.ellipse_fit_num_thld, 
             static_cast<int>(lateral->size()/num_slices*0.9f));
+        auto slice_indices = pcl::make_shared<pcl::Indices>();
+        auto inliers       = pcl::make_shared<pcl::PointIndices>();
+        auto coef          = pcl::make_shared<pcl::ModelCoefficients>();
         for (int i=0; i<num_slices; i++)
         {
-            pcl::Indices slice_indices;
             float pos = start_pos + (i+0.5)*sample_dist;
             pass.setFilterLimits(pos - 0.5*sample_dist,
                                  pos + 0.5*sample_dist);
-            pass.filter(slice_indices);
+            pass.filter(*slice_indices);
           
             SPDLOG_LOGGER_TRACE(logger,"Slice {:3d}: at sample height {} has {:5d} points.",
-                i, pos, slice_indices.size());
-            if(slice_indices.size() > 0)
+                i, pos, slice_indices->size());
+            if(slice_indices->size() > 0)
             {
                 // save the slice to disk
                 fs::path filename = path_SAC / (std::to_string(i) + ".ply");
@@ -207,27 +256,11 @@ namespace RingMeasure {
                 #endif
             }
 
-            if(slice_indices.size() > threshold)
+            if(slice_indices->size() > threshold)
             {    
-                pcl::PointIndices::Ptr inliers = pcl::make_shared<pcl::PointIndices>();
-                pcl::ModelCoefficients::Ptr coef = pcl::make_shared<pcl::ModelCoefficients>();
-
-                seg.setIndices(std::make_shared<pcl::Indices>(slice_indices));
+                seg.setIndices(slice_indices);
                 seg.segment(*inliers, *coef);
-
-                SPDLOG_LOGGER_TRACE(logger, "--- Estimated 3D Ellipse Parameters ---");
-                SPDLOG_LOGGER_TRACE(logger, "Original Point (x,y,z): ({}, {}, {})", 
-                                   coef->values[0], coef->values[1], coef->values[2]);
-                SPDLOG_LOGGER_TRACE(logger, "Major Axis {:.4f} and minor Axis {:.4f} ",
-                                   coef->values[3], coef->values[4]);
-                SPDLOG_LOGGER_TRACE(logger, "Normal of the Ellipse (nx,ny,nz): ({}, {}, {})", 
-                                   coef->values[5], coef->values[6], coef->values[7]);
-                SPDLOG_LOGGER_TRACE(logger, "Direction of the Major Axis (dx,dy,dz): ({}, {}, {})", 
-                                   coef->values[8], coef->values[9], coef->values[10]);
-                float roundness = coef->values[4] / coef->values[3];
-                float angle = std::asin(roundness) * 180 / M_PI;
-                SPDLOG_LOGGER_TRACE(logger,"Roundness {}, estimated angle of the table {}",
-                                    roundness, angle);
+                trace_ellipse(logger, coef);
                 points.emplace_back(pos, coef->values[4]); // semi-minor axis
                 points_major.emplace_back(pos, coef->values[3]); // semi-major axis
             }
@@ -320,19 +353,8 @@ namespace RingMeasure {
 
         fs::path file_base = path_SAC / "base.ply";
         fs::path file_lateral = path_SAC / "lateral.ply";
-        Eigen::Vector4f min_pt, max_pt;
-        pcl::getMinMax3D(*lateral, min_pt, max_pt);
-        SPDLOG_LOGGER_TRACE(logger,"Bounding box of the lateral:");
-        SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
-            min_pt.x(), min_pt.y(), min_pt.z());
-        SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})",
-            max_pt.x(), max_pt.y(), max_pt.z());
-        pcl::getMinMax3D(*base, min_pt, max_pt);
-        SPDLOG_LOGGER_TRACE(logger,"Bounding box of the base:");
-        SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
-            min_pt.x(), min_pt.y(), min_pt.z());
-        SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})",
-            max_pt.x(), max_pt.y(), max_pt.z());
+        debug_bbx(logger, lateral, "lateral");
+        debug_bbx(logger, base, "base");
         SPDLOG_LOGGER_INFO(logger, "Saving the lateral point cloud to {}.", file_lateral);
         SPDLOG_LOGGER_INFO(logger, "Saving the base point cloud to {}.", file_base);
         SPDLOG_EXEC(logger, spdl::info, savePLY(file_lateral, *lateral));
@@ -367,12 +389,7 @@ namespace RingMeasure {
                 " not enough inliners found.");
         } else {
             pcl::copyPointCloud(*lateral, *inliers, *cylinder_cloud);
-            pcl::getMinMax3D(*cylinder_cloud, min_pt, max_pt);
-            SPDLOG_LOGGER_TRACE(logger,"Bounding box of the lateral_output:");
-            SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
-                                min_pt.x(), min_pt.y(), min_pt.z());
-            SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})",
-                                max_pt.x(), max_pt.y(), max_pt.z());
+            debug_bbx(logger, cylinder_cloud, "lateral_output");
             fs::path filename = path_SAC / "lateral_output.ply";
             SPDLOG_LOGGER_INFO(logger, "Extracted lateral cloud with {}/{} points.",
                 cylinder_cloud->size(), lateral->size());
@@ -415,12 +432,7 @@ namespace RingMeasure {
             SPDLOG_LOGGER_INFO(logger, "Could not estimate a plane model.");
         } else {
             pcl::copyPointCloud(*base, *plane_inliers, *plane_cloud);
-            pcl::getMinMax3D(*plane_cloud, min_pt, max_pt);
-            SPDLOG_LOGGER_TRACE(logger,"Bounding box of the plane_cloud:");
-            SPDLOG_LOGGER_TRACE(logger,"Min point (x_min,y_min,z_min): ({},{},{})",
-                                min_pt.x(), min_pt.y(), min_pt.z());
-            SPDLOG_LOGGER_TRACE(logger,"Max point (x_max,y_max,z_max): ({},{},{})",
-                                max_pt.x(), max_pt.y(), max_pt.z());
+            debug_bbx(logger, plane_cloud, "plane_output");
             fs::path filename = path_SAC / "plane_output.ply";
             SPDLOG_LOGGER_INFO(logger, "Extracted plane cloud with {}/{} points.",
                                plane_cloud->size(), base->size());
@@ -487,25 +499,18 @@ namespace RingMeasure {
             CREATE_DIR(logger, path_SAC);
         #endif
         auto time_start = std::chrono::high_resolution_clock::now();
-        SPDLOG_LOGGER_INFO(logger, std::string(60, '='));
-        SPDLOG_LOGGER_INFO(logger, "Setting the location to '{}'.", ss);
-        SPDLOG_LOGGER_INFO(logger, std::string(60, '='));
-        SPDLOG_LOGGER_INFO(logger, "Starting calibration for '{}' scan.", ss);
-
+        
+        init_logger(logger, ss, "calibration");
         setProcessType(rm::ProcessType::ROT);
-        SPDLOG_LOGGER_INFO(logger, "Starting the reconstruction for '{}' scan.", ss);
-        reconstruct(path_den);
-        SPDLOG_LOGGER_INFO(logger, "Reconstruction for '{}' scan completed.", ss);
+        run_stage(logger, "reconstruction", ss, [&] {reconstruct(path_den);});
 
-        SPDLOG_LOGGER_INFO(logger, "Starting the denoising for '{}' scan.", ss);
-        bases[loc].reset();
-        laterals[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
-        denoise(path_den, path_seg, true);
-        SPDLOG_LOGGER_INFO(logger, "Denoising for '{}' scan completed.", ss);
+        run_stage(logger, "denoising", ss, [&] {
+            bases[loc].reset();
+            laterals[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
+            denoise(path_den, path_seg, true);
+        });
 
-        SPDLOG_LOGGER_INFO(logger, "Starting the rotation calibration for '{}' scan.", ss);
-        caliRot(path_SAC);
-        SPDLOG_LOGGER_INFO(logger, "Rotation calibration for '{}' scan completed.", ss);
+        run_stage(logger, "rotation calibration", ss, [&] {caliRot(path_SAC);});
 
         // Update the setting of system and measure after the rotation calibration.
         auto &direction = angle[loc][AxisType::MINOR];
@@ -521,15 +526,16 @@ namespace RingMeasure {
                 break;
             default: break;
         }
+        
+        run_stage(logger, "translation calibration", ss, [&] {
+            bases[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
+            laterals[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
+            setProcessType(rm::ProcessType::TRANS);
+            reconstruct(path_den);
+            denoise(path_den, path_seg, true);
+            caliTrans(path_SAC);
+        });
 
-        bases[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
-        laterals[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
-        SPDLOG_LOGGER_INFO(logger, "Starting the translation calibration for '{}' scan.", ss);
-        setProcessType(rm::ProcessType::TRANS);
-        reconstruct(path_den);
-        denoise(path_den, path_seg, true);
-        caliTrans(path_SAC);
-        SPDLOG_LOGGER_INFO(logger, "Translation calibration for '{}' scan completed.", ss);
         if(param.misc.memory_save)
         {
             bases[loc].reset();
@@ -601,34 +607,26 @@ namespace RingMeasure {
             path_SAC = path / (str(ss) + "_veri_slices");
             CREATE_DIR(logger, path_SAC);
         #endif
-        SPDLOG_LOGGER_INFO(logger, std::string(60, '='));
-        SPDLOG_LOGGER_INFO(logger, "Setting the location to '{}'.", ss);
-        SPDLOG_LOGGER_INFO(logger, std::string(60, '='));
-        SPDLOG_LOGGER_INFO(logger, "Starting verification for '{}' scan.", ss);
-
-        SPDLOG_LOGGER_INFO(logger, "Starting the verification for '{}' scan.", ss);
-        reconstruct(path_den);
-        SPDLOG_LOGGER_INFO(logger, "Reconstruction for '{}' scan completed.", ss);
-        SPDLOG_LOGGER_INFO(logger, "Starting the denoising for '{}' scan.", ss);
-        laterals[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
-        bases[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
-        denoise(path_den, path_seg, true);
-        SPDLOG_LOGGER_INFO(logger, "Denoising for '{}' scan completed.", ss);
+        init_logger(logger, ss, "verification");
+        
+        run_stage(logger, "reconstruction", ss, [&] {reconstruct(path_den);});
+        run_stage(logger, "denoising", ss, [&] {
+            laterals[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
+            bases[loc].reset(new pcl::PointCloud<pcl::PointNormal>());
+            denoise(path_den, path_seg, true);
+        });
 
         if(profile)
         {
-            SPDLOG_LOGGER_INFO(logger, "Starting the profile estimation for '{}' scan.", ss);
-            caliRot(path_SAC);
-            SPDLOG_LOGGER_INFO(logger, "Profile estimation for '{}' scan completed.", ss);
+            run_stage(logger, "profile estimation", ss, [&] {caliRot(path_SAC);});
         }
         else
         {
             SPDLOG_LOGGER_INFO(logger, "Skipping the profile estimation for '{}' scan.", ss);
         }
-
-        SPDLOG_LOGGER_INFO(logger, "Starting the cylinder verification for '{}' scan.", ss);
-        caliTrans(path_SAC);
         
+        run_stage(logger, "translation calibration", ss, [&] {caliTrans(path_SAC);});
+
         if(param.misc.memory_save)
         {
             bases[loc].reset();
